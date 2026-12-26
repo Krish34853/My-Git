@@ -29,35 +29,35 @@ argsp = argsubparsers.add_parser(
     "init",
     help="Initialize a new, empty repository.",
 )
+argsp.add_argument(
+    "path",
+    nargs="?",
+    default=".",
+    help="Where to create the repository.",
+)
 
 argsp = argsubparsers.add_parser(
     "cat_file",
     help="Provide content of repository objects"
+)
+argsp.add_argument(
+    "-t",
+    metavar="type",
+    dest="type",
+    choices=["blob", "commit", "tag", "tree"],
+    default="blob",
+    help="Specify the type.",
+)
+argsp.add_argument(
+    "object",
+    metavar="object",
+    help="The object to display.",
 )
 
 argsp = argsubparsers.add_parser(
     "hash-object",
     help="Compute object ID and optionally creates a blob from a file"
 )
-
-argsp.add_argument("path",
-    metavar="directory",
-    nargs="?",
-    default=".",
-    help="Where to create repository.",
-)
-
-argsp.add_argument("type",
-    metavar="type",
-    choices=["blob", "commit", "tag", "tree"],
-    help="specify the type",
-)
-
-argsp.add_argument("object",
-    metavar="object",
-    help="The object to display",
-)
-
 argsp.add_argument("-t",
     metavar="type",
     dest="type",
@@ -91,6 +91,8 @@ def main(argv=None):
         cmd_init(args)
     elif args.command == "cat_file":
         GitBlob.cmd_cat_file(args)
+    elif args.command == "hash-object":
+        GitBlob.cmd_hash_object(args)
     else:
         print("Bad Command.")
 
@@ -242,12 +244,12 @@ def repo_find(path=".", required=True):
 
 class GitObject (object):
     def __init__(self, data=None):
-        if data != None:
+        if data is not None:
             self.deserialize(data)
         else:
             self.init()
 
-    def serialize(self, repo):
+    def serialize(self, repo=None):
         """
         This function Must be implementes by subclasses.
 
@@ -259,10 +261,11 @@ class GitObject (object):
 
     def deserialize(self, data):
         raise Exception("Unimplemented!")
+ 
+    def init(self):
+        pass
 
-    def __init__(self):
-        pass # Just do nothing.This is a resonable deafult!
-
+    @staticmethod
     def object_read(repo, sha):
         """
         Read object sha from Git repository repo. Return a 
@@ -279,88 +282,230 @@ class GitObject (object):
 
             #Read object type
             x = raw.find(b' ')
+            if x < 0:
+                raise Exception(f"Malformed object {sha}: missing object type")
             fmt = raw[0:x]
 
             #Read and validate object size
             y = raw.find(b'\x00', x)
+            if y < 0:
+                raise Exception(f"Malformed object {sha}: missing object size")
             size = int(raw[x:y].decode("ascii"))
             if size != len(raw)-y-1:
                 raise Exception(f"Malformed object {sha}: bad length")
 
             # #Pick constructor
-            # match fmt:
-            #     case b'commit' : c=GitCommit
-            #     case b'tree' : c=GitTree
-            #     case b'tag' : c=GitTag
-            #     case b'blob' : c=GitBlob
-            #     case _:
-            #         raise Exception(f"Unknown type {fmt.decode('ascii')} for object {sha}")
+            match fmt:
+                case b'commit' : c=GitCommit
+                case b'tree' : c=GitTree
+                case b'tag' : c=GitTag
+                case b'blob' : c=GitBlob
+                case _:
+                    raise Exception(f"Unknown type {fmt.decode('ascii')} for object {sha}")
 
             # Call constructor and return object
-            return (raw[y+1:1])
+            return c(raw[y+1:])
 
+    @staticmethod
     def object_write(obj, repo=None):
         # Serialize object data
-        data = obj.serialize()
+        data = obj.serialize(repo)
         # Add header
         result = obj.fmt + b' ' + str(len(data)).encode() + b'\x00' + data
         # Compute hash
-        sha = hashlib.shal(result).hexdigest()
+        sha = hashlib.sha1(result).hexdigest()
 
         if repo:
             # Compute path
             path = repo_file(repo, "objects", sha[0:2], sha[2:], mkdir=True)
 
-            if not os.pat.exists(path):
+            if not os.path.exists(path):
                 with open(path, 'wb') as f:
                     # Compress and write
-                    f.wirte(zlib.compress(result))
+                    f.write(zlib.compress(result))
         return sha
 
 
 class GitBlob(GitObject):
     fmt=b'blob'
 
+    @staticmethod
     def object_find(repo, name, fmt=None, follow=True):
             return name
 
-    def serialize(self):
+    def serialize(self, repo=None):
         return self.blobdata
 
     def deserialize(self, data):
         self.blobdata = data
 
+    @staticmethod
     def cmd_cat_file(args):
         repo = repo_find()
         GitBlob.cat_file(repo, args.object, fmt=args.type.encode())
 
+    @staticmethod
     def cat_file(repo, obj, fmt=None):
-        obj = GitObject.object_read(
-            repo,
-            GitBlob.object_find(repo, obj, fmt=fmt))
-        sys.stdout.buffer.write(obj.serialize())
+        sha = GitBlob.object_find(repo, obj, fmt=fmt)
+        parsed_object = GitObject.object_read(repo, sha)
+        if parsed_object is None:
+            raise Exception(f"Object {sha} not found")
+        sys.stdout.buffer.write(parsed_object.serialize())
 
-    def cmd_hash_objects(args):
+    @staticmethod
+    def cmd_hash_object(args):
         if args.write:
             repo = repo_find()
         else:
             repo = None
 
         with open(args.path, "rb") as fd:
-            sha = object_hash(fd, args.type.encode(), repo)
+            sha = GitBlob.object_hash(fd, args.type.encode(), repo)
             print(sha)
 
+    @staticmethod
+    def cmd_hash_objects(args):
+        GitBlob.cmd_hash_object(args)
+
+    @staticmethod
     def object_hash(fd, fmt, repo=None):
         """ Hash object, writing it to repo if provided."""
         data = fd.read()
 
         # Choose constructor according to fmt argument
         match fmt:
-            case b'commit' : obj=Gitcommit(data)
+            case b'commit' : obj=GitCommit(data)
             case b'tree' : obj=GitTree(data)
             case b'tag' : obj=GitTag(data)
             case b'blob' : obj=GitBlob(data)
             case _: raise Exception(f"Unknown type {fmt}!")
 
         return GitObject.object_write(obj, repo)
-    
+
+    @staticmethod
+    def kvlm_parse(raw, start=0, dct=None):
+        return kvlm_parse(raw, start=start, dct=dct)
+
+    @staticmethod
+    def kvlm_serialize(kvlm):
+        return kvlm_serialize(kvlm)
+
+
+def object_hash(fd, fmt, repo=None):
+    """Compatibility wrapper for hashing objects."""
+    return GitBlob.object_hash(fd, fmt, repo)
+
+
+def kvlm_parse(raw, start=0, dct=None):
+    if dct is None:
+        dct = {}
+
+    separator = raw.find(b'\n\n', start)
+    header_end = separator if separator >= 0 else len(raw)
+    header = raw[start:header_end]
+    message = raw[separator+2:] if separator >= 0 else b''
+
+    current_key = None
+    for line in header.split(b'\n'):
+        if not line:
+            continue
+        if line.startswith(b' '):
+            if current_key is not None:
+                old_value = dct[current_key]
+                if isinstance(old_value, list):
+                    old_value[-1] = old_value[-1] + b'\n' + line[1:]
+                else:
+                    dct[current_key] = old_value + b'\n' + line[1:]
+            continue
+
+        spc = line.find(b' ')
+        if spc < 0:
+            continue
+        key = line[:spc]
+        value = line[spc+1:]
+        current_key = key
+        if key in dct:
+            if isinstance(dct[key], list):
+                dct[key].append(value)
+            else:
+                dct[key] = [dct[key], value]
+        else:
+            dct[key] = value
+
+    dct[None] = message
+    return dct
+
+
+def kvlm_serialize(kvlm):
+    ret = b''
+
+    for key, value in kvlm.items():
+        if key is None:
+            continue
+        values = value if isinstance(value, list) else [value]
+        for item in values:
+            lines = item.split(b'\n')
+            ret += key + b' ' + lines[0]
+            for continuation in lines[1:]:
+                ret += b'\n ' + continuation
+            ret += b'\n'
+
+    ret += b'\n' + kvlm.get(None, b'')
+    return ret
+
+
+class GitTree(GitObject):
+    fmt = b'tree'
+
+    def init(self):
+        self.entries = []
+
+    def deserialize(self, data):
+        self.entries = []
+        position = 0
+        while position < len(data):
+            spc = data.find(b' ', position)
+            nul = data.find(b'\x00', spc)
+            if spc < 0 or nul < 0 or nul + 21 > len(data):
+                raise Exception("Malformed tree object")
+            mode = data[position:spc]
+            name = data[spc+1:nul]
+            sha = data[nul+1:nul+21].hex().encode("ascii")
+            self.entries.append((mode, name, sha))
+            position = nul + 21
+
+    def serialize(self, repo=None):
+        return b''.join(
+            mode + b' ' + name + b'\x00' + bytes.fromhex(sha.decode("ascii"))
+            for mode, name, sha in self.entries
+        )
+
+
+class GitTag(GitObject):
+    fmt = b'tag'
+
+    def init(self):
+        self.kvlm = {}
+
+    def deserialize(self, data):
+        self.kvlm = kvlm_parse(data)
+
+    def serialize(self, repo=None):
+        return kvlm_serialize(self.kvlm)
+
+
+class GitCommit(GitObject):
+    fmt=b'commit'
+
+    def deserialize(self, data):
+        self.kvlm = kvlm_parse(data)
+
+    def serialize(self, repo=None):
+        return kvlm_serialize(self.kvlm)
+
+    def init(self):
+        self.kvlm = dict()
+
+
+if __name__ == "__main__":
+    main()
