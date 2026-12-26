@@ -73,7 +73,7 @@ argsp.add_argument("-w",
 )
 
 argsp.add_argument("path",
-    help="read object from <files>"
+    help="Read object from <files>"
 )
 
 
@@ -339,3 +339,28 @@ class GitBlob(GitObject):
             repo,
             GitBlob.object_find(repo, obj, fmt=fmt))
         sys.stdout.buffer.write(obj.serialize())
+
+    def cmd_hash_objects(args):
+        if args.write:
+            repo = repo_find()
+        else:
+            repo = None
+
+        with open(args.path, "rb") as fd:
+            sha = object_hash(fd, args.type.encode(), repo)
+            print(sha)
+
+    def object_hash(fd, fmt, repo=None):
+        """ Hash object, writing it to repo if provided."""
+        data = fd.read()
+
+        # Choose constructor according to fmt argument
+        match fmt:
+            case b'commit' : obj=Gitcommit(data)
+            case b'tree' : obj=GitTree(data)
+            case b'tag' : obj=GitTag(data)
+            case b'blob' : obj=GitBlob(data)
+            case _: raise Exception(f"Unknown type {fmt}!")
+
+        return GitObject.object_write(obj, repo)
+    
