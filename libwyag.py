@@ -76,10 +76,52 @@ argsp.add_argument("path",
     help="Read object from <files>"
 )
 
+argsp = argsubparsers.add_parser("log", help="Display history of a given commit.")
+argsp.add_argument("commit",
+                   default="HEAD",
+                   nargs="?",
+                   help="Commit to start at.")
 
 def cmd_init(args):
     repo_create(args.path)
 
+def cmd_log(args):
+    repo = repo_find()
+
+    print("digraph wyaglog{")
+    print("  node[shape=rect]")
+    log_graphviz(repo, GitBlob.object_find(repo, args.commit), set())
+    print("}")
+
+def log_graphviz(repo, sha, seen):
+    if sha in seen:
+        return
+    seen.add(sha)
+
+    commit = GitObject.object_read(repo, sha)
+    message = commit.kvlm[None].decode("utf8").strip()
+    message = message.replace("\\", "\\\\")
+    message = message.replace("\"", "\\\"")
+
+    if"\n" in message: #Keep only the first line
+        message = message[:message.index("\n")]
+
+    print(f"  c_{sha} [lable=\"{sha[0:7]}: {message}\"]")
+    assert commit.fmt==b'commit'
+
+    if not b'parent' in commit.kvlm.keys():
+        #Base case: the initial commit.
+        return
+
+    parents = commit.kvlm[b'parent']
+
+    if type(parents) != list:
+        parents = [ parents ]
+
+    for p in parents:
+        p = p.decode("ascii")
+        print (f"  c_{sha} -> c_{p};")
+        log_graphviz(repo, p, seen)
 
 def main(argv=None):
     if argv is None:
@@ -458,27 +500,13 @@ class GitTree(GitObject):
     fmt = b'tree'
 
     def init(self):
-        self.entries = []
+        self.items = list()
 
     def deserialize(self, data):
-        self.entries = []
-        position = 0
-        while position < len(data):
-            spc = data.find(b' ', position)
-            nul = data.find(b'\x00', spc)
-            if spc < 0 or nul < 0 or nul + 21 > len(data):
-                raise Exception("Malformed tree object")
-            mode = data[position:spc]
-            name = data[spc+1:nul]
-            sha = data[nul+1:nul+21].hex().encode("ascii")
-            self.entries.append((mode, name, sha))
-            position = nul + 21
+        self.items = GitTreeLeaf.tree_parse(data)
 
     def serialize(self, repo=None):
-        return b''.join(
-            mode + b' ' + name + b'\x00' + bytes.fromhex(sha.decode("ascii"))
-            for mode, name, sha in self.entries
-        )
+        return GitTreeLeaf.tree_serialize(self)
 
 
 class GitTag(GitObject):
@@ -505,6 +533,68 @@ class GitCommit(GitObject):
 
     def init(self):
         self.kvlm = dict()
+
+class GitTreeLeaf (object):
+    def __init__(self, mode, path, sha):
+        self.mode = mode
+        self.path = path
+        self.sha = sha
+
+    def tree_parse_one(raw, start=0):
+        # Find the space terminator of the mode
+        x = raw.find(b' ', start)
+        assert x-start == 5 or x-start==6
+
+        #Read the mode
+        mode = raw[start:x]
+        if len(mode) == 5:
+            #Normalize to six bytes.
+            mode = b"o" + mode
+
+        #Find the NUll terminator of the path
+        y = raw.find(b'\x00', x)
+        #adn read the path
+        path = raw[x+1:y]
+
+        #Read the SHA...
+        raw_sha = int.from_bytes(raw[y+1:y+21], "big")
+        # and convert it into an hex string, padded to 40 chars
+        #with zeros if needed.
+        sha = format(raw_sha, "040x")
+        return y+21, GitTreeLeaf(mode, path.decode("utf8"), sha)
+
+    def tree_parse(raw):
+        pos = 0
+        max = len(raw)
+        ret = list()
+        while pos < max:
+            pos, data = GitTreeLeaf.tree_parse_one(raw, pos)
+            ret.append(data)
+
+        return ret
+
+    #Notice this isn't a comparision function, but a conversion function.
+    # Python's default sort dosen't accept a custom comparision function,
+    # like in most languages, but a 'key' arguments that returns a new
+    # value, which is comoared using the default rules. So we just return
+    # the leaf name, with an extra / if it's a directory.
+    def tree_leaf_sort_key(leaf):
+        if leaf.mode.startswith(b"4"):
+            return leaf.path + "/"
+        else:
+            return leaf.path
+
+    def tree_serialize(obj):
+        obj.items.sort(key=GitTreeLeaf.tree_leaf_sort_key)
+        ret = b''
+        for i in obj.items:
+            ret += i.mode
+            ret += b' '
+            ret += i.path.encode("utf8")
+            ret += b'\x00'
+            sha = int(i.sha, 16)
+            ret += sha.to_bytes(20, byteorder="big")
+        return ret
 
 
 if __name__ == "__main__":
