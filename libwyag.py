@@ -509,19 +509,6 @@ class GitTree(GitObject):
         return GitTreeLeaf.tree_serialize(self)
 
 
-class GitTag(GitObject):
-    fmt = b'tag'
-
-    def init(self):
-        self.kvlm = {}
-
-    def deserialize(self, data):
-        self.kvlm = kvlm_parse(data)
-
-    def serialize(self, repo=None):
-        return kvlm_serialize(self.kvlm)
-
-
 class GitCommit(GitObject):
     fmt=b'commit'
 
