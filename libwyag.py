@@ -141,9 +141,9 @@ argsp.add_argument("path", nargs="+", help="Paths to check")
 
 def cmd_check_ignore(args):
     repo = repo_find()
-    rules = gitignore_read(repo)
+    rules = GitIgnore.gitignore_read(repo)
     for path in args.path:
-        if check_ignore(rules, path):
+        if GitIgnore.check_ignore(rules, path):
             print(path)
 
 def gitignore_parsel(lines):
@@ -1087,7 +1087,81 @@ class GitIndex(object):
                                          name=name))
         return GitIndex(version=version, entries=entries)
     
+class GitIgnore(object):
+    absolute = None
+    scoped = None
 
+    def __init__(self, absolute, scoped):
+        self.absolute = absolute
+        self.scoped = scoped
 
+    def gitignore_read(repo):
+        ret = GitIgnore(absolute=list(), scoped=dict())
+
+        # Read local configuration in .git/iinfo/exclude
+        repo_file = os.path.join(repo.gitdir, "info/exclude")
+        if os.path.exists(repo_file):
+            with open(repo_file, "r") as f:
+                ret.absolute.append(gitignore_parse(f.readlines()))
+
+        # Global configuration
+        if "XDG_CONFIG_HOME" in os.environ:
+            config_home = os.environ["XDG_CONFIG_HOME"]
+        else:
+            config_home = os.path.expanduser("~/.config")
+            global_file = os.path.join(config_home, "git/ignore")
+
+        if os.path.exists(global_file):
+            with open(global_file, "r") as f:
+                ret.absolute.append(gitignore_parse(f.readlines()))
+
+        # .gitignore files in the index
+        index = GitIndex.index_read(repo)
+
+        for entry in index.entries:
+            if entry.name == ".gitignore" or entry.name.endswith("/.gitignore"):
+                dir_name = os.path.dirname(entry.name)
+                contents = GitObject.object_read(repo, entry.sha)
+                lines = contents.blobdata.decode("utf8").splitlines()
+                ret.scoped[dir_name] = gitignore_parse(lines)
+        return ret
+
+    def check_ignore1(rules, path):
+        result = None
+        for (pattern, value) in rules:
+            if fnmatch(path, pattern):
+                result = value
+        return result
+
+    def check_ignore_scoped(rules, path):
+        parent = os.path.dirname(path)
+        while True:
+            if parent in rules:
+                result = GitIgnore.check_ignore1(rules[parent], path)
+                if result != None:
+                    return result
+            if parent == "":
+                break
+            parent = os.path.dirname(parent)
+        return None
+
+    def check_ignore_absolute(rules, path):
+        parent = os.path.dirname(path)
+        for ruleset in rules:
+            result = GitIgnore.check_ignore1(ruleset, path)
+            if result != None:
+                return result
+        return False # This is a reasonable default at this point.
+
+    def check_ignore(rules, path):
+        if os.path.isabs(path):
+            raise Exception("This function requires path to be relative to the repository's root")
+
+        result = GitIgnore.check_ignore_scoped(rules.scoped, path)
+        if result != None:
+            return result
+
+        return GitIgnore.check_ignore_absolute(rules.absolute, path)
+    
 if __name__ == "__main__":
     main()
